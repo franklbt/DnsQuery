@@ -1,107 +1,114 @@
 # DNSQuery
 
-DNSQuery exposes a local Pi-hole resolver through DNS-over-TLS (DoT, TCP 853)
-and DNS-over-HTTPS (DoH, HTTPS 443). Pi-hole remains the only upstream seen by
-DNSQuery; configure Quad9 inside Pi-hole, not inside DNSQuery.
+DNSQuery serves DNS over HTTPS (TCP 443) and DNS over TLS (TCP 853)
+on IPv4 and IPv6. It forwards queries to one resolver, by default the
+local DNS service on port 53. It runs on .NET 10.
 
-```text
-phone/laptop -- DoT or DoH --> DNSQuery -- DNS UDP/TCP --> Pi-hole --> Quad9
-```
+## Connect a device
 
-The service targets .NET 10 LTS and Linux ARM64. It accepts IPv4 and IPv6
-clients, and its Pi-hole endpoint can itself be IPv4 or IPv6.
+Ask the operator for your device's private DNS hostname. Keep it private.
+Anyone who knows it can reuse it. It may be visible in TLS SNI and local
+settings. Ask for a replacement if it leaks.
 
-## Configuration
+- **Android** — Open Settings, Network and Internet, Private DNS. Choose
+  Private DNS provider hostname, paste the supplied name and save.
+- **Windows** — Run `.\configure-dns-windows.ps1` in an elevated PowerShell
+  window. Paste the supplied hostname at the masked prompt. The script
+  selects the active adapter or asks which one to use. It saves the previous
+  profiles under LOCALAPPDATA with user encryption and verifies DoH for both
+  IP families. UDP fallback stays disabled. On rotation run the script with
+  the new name before revoking the old device.
 
-`DnsQuery/appsettings.Example.json` lists every option. The original flat
-`BaseDnsServer`, `CertificatePath`, and `CertificatePassword` keys remain
-compatible. Prefer the `DnsProxy` section for new deployments.
+## Run a server
 
-Keep secrets outside Git. For systemd, put them in a root-owned file such as
-`/etc/dnsquery/dnsquery.env`:
+Point your DNS records at the server and supply a PFX with its full chain.
+Keep the PFX, password and client registry outside the checkout. The sample
+systemd unit reads /etc/dnsquery/dnsquery.env. Restrict it to root (0600).
+Use the service account's primary group for /etc/dnsquery (0750).
 
 ```ini
-DnsProxy__BaseDnsServer=127.0.0.1
 DnsProxy__CertificatePath=/etc/dnsquery/certificate.pfx
-DnsProxy__CertificatePassword=replace-me
 ```
 
-Then restrict it with `sudo chmod 600 /etc/dnsquery/dnsquery.env`. If Pi-hole
-runs on another host, set its LAN IPv4 or IPv6 address instead of `127.0.0.1`.
+Set `DnsProxy__CertificatePassword` for a protected PFX and
+`DnsProxy__BaseDnsServer` for a remote resolver. Other defaults are in
+[the example configuration](DnsQuery/appsettings.Example.json).
+Keep the upstream resolver private. Expose only the encrypted ports.
+Restart the service after replacing its certificate.
 
-### Point a domain at the Pi over IPv6
+## Manage devices with DNSQuery
 
-Register or renew your domain with your registrar (for example, Squarespace
-Domains). The examples below use `example.net` and the hostname
-`dns.example.net`. Substitute your own domain throughout.
+The same executable runs the server and manages devices. Run
+`DnsQuery devices --help` for the command list. Administration works without
+starting a listener or loading a certificate. On Linux, run the commands
+as root. The installation instructions below put `DnsQuery` on your PATH.
 
-1. On the Pi, run `ip -6 addr show scope global`. On the active Ethernet or
-   Wi-Fi interface, choose a stable public IPv6 address (normally starting
-   with 2 or 3). Omit the prefix length such as `/64` and skip addresses
-   marked `temporary`.
-2. In Squarespace, open the domain's **DNS Settings → Custom records**. Add
-   type `AAAA`, host `dns`, and the Pi's public IPv6 address as the value.
-   If another provider hosts your authoritative nameservers, edit the zone there.
-3. In Windows PowerShell, run
-   `Resolve-DnsName dns.example.net -Type AAAA -Server 9.9.9.9` and check the
-   returned address. Allow inbound TCP 853 (DoT) and 443 (DoH) to the Pi in
-   the router's IPv6 firewall and the Pi firewall. Clients need IPv6 connectivity
-   to reach an IPv6-only service. Update the AAAA record if your ISP changes the prefix.
+### First installation
 
-### Issue the certificate with a manual DNS-01 challenge
-
-On Raspberry Pi OS, install the tools if needed and request the certificate:
+Configure A and AAAA records for the base name and its wildcard. Obtain a
+certificate covering both names via DNS-01 and automate renewal. In
+`/etc/dnsquery/dnsquery.env`, set `DnsAccess__Domain` to the base name
+without a wildcard, URL scheme or path. Set `DnsAccess__Mode=Audit` while
+migrating existing clients. **Disabled and Audit both accept anonymous
+queries.** Restrict network access during setup.
 
 ```bash
-sudo apt install certbot openssl
-dns_host=dns.example.net
-sudo certbot certonly --manual --preferred-challenges dns \
-  --cert-name "$dns_host" -d "$dns_host"
-```
-
-Leave Certbot at its prompt. In the same DNS zone, add a **TXT** record with
-host `_acme-challenge.dns` and paste the exact value Certbot displays.
-From Windows, verify the published value:
-
-```powershell
-(Resolve-DnsName _acme-challenge.dns.example.net -Type TXT -Server 9.9.9.9).Strings
-```
-
-When the value matches, press Enter on the Pi. After successful issuance you
-can remove that challenge value. DNS-01 works without opening port 80.
-
-### Export the PFX and configure DNSQuery
-
-Run the following in the same SSH session under the account used by the
-systemd service. Use the certificate directory printed by Certbot if it
-differs from the path below. OpenSSL prompts for an export password.
-
-```bash
-cert_dir="/etc/letsencrypt/live/$dns_host"
-sudo install -d -o root -g "$(id -gn)" -m 0750 /etc/dnsquery
-sudo openssl pkcs12 -export -in "$cert_dir/fullchain.pem" \
-  -inkey "$cert_dir/privkey.pem" -out /etc/dnsquery/certificate.pfx
-sudo chown "root:$(id -gn)" /etc/dnsquery/certificate.pfx
-sudo chmod 0640 /etc/dnsquery/certificate.pfx
-sudoedit /etc/dnsquery/dnsquery.env
-```
-
-Set `DnsProxy__CertificatePath` to `/etc/dnsquery/certificate.pfx` and
-`DnsProxy__CertificatePassword` to the export password in that file, as shown
-in **Configuration** above. These settings override `DnsProxy:CertificatePath`
-and `DnsProxy:CertificatePassword` in the project's `appsettings.json`.
-Keep `BaseDnsServer` pointing to Pi-hole. Apply the permissions above to the
-environment file (mode 600). Once the service is installed, run:
-
-```bash
+sudo DnsQuery devices init
+sudo DnsQuery devices add laptop doh
+sudo DnsQuery devices add phone dot
+sudo DnsQuery devices list
 sudo systemctl restart dnsquery
-systemctl is-active dnsquery
 ```
 
-For each manual renewal, repeat the Certbot command, publish the new TXT value,
-export the updated PFX and restart DNSQuery. Unattended DNS-01 renewal requires
-automation to update the challenge record. See the [Certbot manual plugin
-guide](https://eff-certbot.readthedocs.io/en/stable/using.html#manual).
+Save each hostname when `add` prints it. Give the hostname to just that
+device. Use `doh` for Windows and `dot` for Android. The DoH template is
+`https://<device-hostname>/dns-query`. The token belongs in the hostname only.
+The optional last argument to `add` is an expiration time in Unix seconds.
+For example, on Linux, `sudo DnsQuery devices add guest doh "$(date -d '+1 day' +%s)"`
+creates a one-day credential.
+
+After checking all devices and monitoring probes, set
+`DnsAccess__Mode=Enforced` and restart the service. Verify that a registered
+device resolves names and that the bare base name is denied.
+
+### Disable, restore or revoke access
+
+| Command | Effect |
+| --- | --- |
+| `sudo DnsQuery devices list` | Show names, protocols, enabled flags and expiry times. A dash means no expiry. |
+| `sudo DnsQuery devices disable laptop` | Suspend access while retaining the identity. |
+| `sudo DnsQuery devices enable laptop` | Restore a suspended identity without changing its expiry. |
+| `sudo DnsQuery devices revoke laptop` | Remove the identity permanently. |
+
+**Run `sudo systemctl restart dnsquery` after registry changes** to reload
+the registry and terminate existing sessions. The list shows the on-disk
+registry. The running service keeps its previous snapshot until restart.
+If a hostname is lost, add a replacement under a new name, restart, migrate
+the device, revoke the old identity and restart again.
+
+### Upgrade from the standalone device script
+
+Back up `/etc/dnsquery/clients` and `/etc/dnsquery/probe-token` together.
+Install the new executable, run `sudo DnsQuery devices list` and check the
+existing devices. No re-enrollment is necessary. Replace calls to the old
+`devices` helper with `DnsQuery devices`, including in automation.
+
+The CLI and server share the registry format. Each entry contains a name,
+protocol and SHA-256 digest, optionally followed by `on` or `off` and an
+expiry. Only the probe has a recoverable token on the server. The CLI
+reads `DnsAccess__Domain` and `DnsAccess__ClientsFile` from the process
+environment or, by default, the systemd environment file. If you override
+the registry path, keep `probe-token` alongside it. On Linux the CLI uses
+`/usr/bin/chgrp` to assign the directory group to the registry (0640).
+The probe file stays private (0600).
+
+Last use and counters are in memory. Defaults are 100 queries/s per device,
+a burst of 300 and ten simultaneous DoT connections.
+
+DoH uses the fixed path /dns-query. The SNI and HTTP authority must agree,
+with only optional port 443. Preserve TLS through any upstream proxy.
+Unauthorized requests return 404 and throttled requests return 429.
+DoT checks the SNI and applies the quota on every message.
 
 ## Build, test, and benchmark
 
@@ -113,9 +120,12 @@ dotnet run --project DnsQuery.Tests/DnsQuery.Tests.csproj -c Release
 dotnet run --project DnsQuery.Benchmarks/DnsQuery.Benchmarks.csproj -c Release -- 20000 128
 ```
 
-The test project is a dependency-free executable so the protocol regression
-suite can run without downloading a test framework. A non-zero exit code means
-at least one test failed. The benchmark prints JSON and includes its runtime,
+The .NET test executable runs the device commands against a temporary
+registry, generates a disposable TLS certificate and starts DNSQuery with
+a local UDP resolver. It exercises DoH GET/POST and DoT, all three modes,
+invalid hostnames, per-device quotas and rotation. No external test framework,
+certificate generator or scripting runtime is required. A non-zero exit code
+means at least one test failed. The benchmark prints JSON and includes its runtime,
 architecture, concurrency, throughput, allocations, working set, and GC counts.
 Run the same command on the Raspberry Pi to obtain ARM64 measurements; desktop
 numbers are not Raspberry Pi estimates.
@@ -155,6 +165,7 @@ sets the service user to that account and systemd uses its primary group.
 ```bash
 sudo install -d /opt/dnsquery
 sudo install -m 0755 ~/dnsquery-upload/DnsQuery /opt/dnsquery/DnsQuery
+sudo ln -sfn /opt/dnsquery/DnsQuery /usr/local/bin/DnsQuery
 sed "s/^User=@SERVICE_USER@$/User=$(id -un)/" ~/dnsquery-upload/dnsquery.service | sudo tee /etc/systemd/system/dnsquery.service >/dev/null
 sudo systemctl daemon-reload
 sudo systemctl enable dnsquery
@@ -183,18 +194,6 @@ sudo journalctl -u dnsquery -f
 ```
 
 Press Ctrl+C to leave the live view.
-
-## Quick DoH test
-
-Replace `dns.example.net` with the hostname on your server certificate and open
-this URL in a browser to request the IPv4 (A) record for `google.com`:
-
-```text
-https://dns.example.net/dns-query?dns=Wi8BAAABAAAAAAAABmdvb2dsZQNjb20AAAEAAQ
-```
-
-The response is a binary DNS message, so the browser may download a small file.
-To check that Pi-hole received the query, look for `google.com` in its query log.
 
 ## Protocol behavior
 

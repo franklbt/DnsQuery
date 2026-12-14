@@ -7,3 +7,13 @@ riderModule.iml
 *.user
 artifacts/
 .startup-benchmark/
+deploy/
+
+# Local secrets and certificate stores
+*.pfx
+*.p12
+*.pem
+*.key
+*.env
+**/appsettings.Local.json
+__pycache__/

@@ -12,6 +12,7 @@ public sealed class DnsOverTlsServer : BackgroundService
 {
     private readonly IDnsResolver _resolver;
     private readonly DnsProxyOptions _options;
+    private readonly DnsAccess _access;
     private readonly X509Certificate2 _certificate;
     private readonly ILogger<DnsOverTlsServer> _logger;
     private readonly SemaphoreSlim _connectionSlots;
@@ -22,11 +23,13 @@ public sealed class DnsOverTlsServer : BackgroundService
     public DnsOverTlsServer(
         IDnsResolver resolver,
         DnsProxyOptions options,
+        DnsAccess access,
         X509Certificate2 certificate,
         ILogger<DnsOverTlsServer> logger)
     {
         _resolver = resolver;
         _options = options;
+        _access = access;
         _certificate = certificate;
         _logger = logger;
         _connectionSlots = new SemaphoreSlim(options.MaxTlsConnections, options.MaxTlsConnections);
@@ -89,16 +92,31 @@ public sealed class DnsOverTlsServer : BackgroundService
             {
                 using var handshakeTimeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 handshakeTimeout.CancelAfter(_options.TlsHandshakeTimeout);
+                DnsAccess.Client? device = null;
                 await tls.AuthenticateAsServerAsync(
                     new SslServerAuthenticationOptions
                     {
-                        ServerCertificate = _certificate,
+                        AllowTlsResume = !_access.Enforced,
+                        ServerCertificateSelectionCallback = (_, host) =>
+                        {
+                            device = _access.Dot(host);
+                            if (!_access.Allow(device))
+                                throw new AuthenticationException("DNS access denied.");
+                            return _certificate;
+                        },
                         ClientCertificateRequired = false,
                         EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
                     },
                     handshakeTimeout.Token);
 
-                await ProcessQueriesAsync(tls, stoppingToken);
+                if (!_access.Enforced)
+                {
+                    await ProcessQueriesAsync(tls, device, stoppingToken);
+                    return;
+                }
+                if (device is null || !device.Slots.Wait(0)) return;
+                try { await ProcessQueriesAsync(tls, device, stoppingToken); }
+                finally { device.Slots.Release(); }
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -122,7 +140,7 @@ public sealed class DnsOverTlsServer : BackgroundService
         }
     }
 
-    private async Task ProcessQueriesAsync(SslStream tls, CancellationToken stoppingToken)
+    private async Task ProcessQueriesAsync(SslStream tls, DnsAccess.Client? device, CancellationToken stoppingToken)
     {
         var lengthPrefix = new byte[2];
         using var writeLock = new SemaphoreSlim(1, 1);
@@ -151,10 +169,11 @@ public sealed class DnsOverTlsServer : BackgroundService
                 try
                 {
                     var request = owner.Memory[..length];
-                    await StreamProtocol.ReadExactlyOrEofAsync(tls, request, idleTimeout.Token);
+                    if (!await StreamProtocol.ReadExactlyOrEofAsync(tls, request, idleTimeout.Token)) break;
                     if (!DnsMessage.IsQuery(request.Span))
                         throw new InvalidDataException("The DNS-over-TLS frame is not a query.");
 
+                    if (device is not null && !device.TryQuery() && _access.Enforced) break;
                     var task = ProcessOneQueryAsync(owner, length, tls, writeLock, stoppingToken);
                     owner = null; // Ownership moved to the query task.
                     inFlight.Add(task);

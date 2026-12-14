@@ -1,11 +1,20 @@
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Connections.Features;
 using DnsQuery;
+
+if (args is ["devices", ..])
+    return DeviceCommand.Run(args[1..]);
 
 var builder = WebApplication.CreateBuilder(args);
 var options = DnsProxyOptions.FromConfiguration(builder.Configuration);
 options.Validate();
+var accessOptions = builder.Configuration.GetSection("DnsAccess").Get<AccessOptions>() ?? new();
+// Both the authority and legacy paths may contain credentials.
+builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.None);
+builder.Services.AddSingleton(accessOptions);
+builder.Services.AddSingleton<DnsAccess>();
 
 var certificate = X509CertificateLoader.LoadPkcs12FromFile(
     options.CertificatePath,
@@ -16,7 +25,12 @@ builder.WebHost.ConfigureKestrel(serverOptions =>
     serverOptions.Limits.MaxRequestBodySize = options.MaxDnsMessageSize;
     serverOptions.Limits.MaxConcurrentConnections = options.MaxDohConnections;
     serverOptions.Listen(IPAddress.IPv6Any, options.DohPort, listenOptions =>
-        listenOptions.UseHttps(certificate));
+        listenOptions.UseHttps(https =>
+        {
+            // Explicit selection also populates ITlsHandshakeFeature.HostName on SChannel.
+            https.OnAuthenticate = (_, ssl) => ssl.AllowTlsResume = accessOptions.Mode != AccessMode.Enforced;
+            https.ServerCertificateSelector = (_, _) => certificate;
+        }));
 });
 
 builder.Services.AddSingleton(options);
@@ -38,7 +52,29 @@ builder.Services.AddRateLimiter(rateLimiterOptions =>
 });
 
 var app = builder.Build();
+var access = app.Services.GetRequiredService<DnsAccess>();
+if (accessOptions.Mode != AccessMode.Disabled)
+{
+    app.UseRouting();
+    app.Use(async (context, next) =>
+    {
+        var client = access.Doh(context.Features.Get<ITlsHandshakeFeature>()?.HostName,
+            context.Request.Host.Value ?? "");
+        if (!access.Allow(client) || context.Request.Path.Value != "/dns-query")
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+        if (client is not null && !client.TryQuery() && access.Enforced)
+        {
+            context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+            return;
+        }
+        await next(context);
+    });
+}
 app.UseRateLimiter();
 app.MapDnsOverHttps();
 
 await app.RunAsync();
+return 0;

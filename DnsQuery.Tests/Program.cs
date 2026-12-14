@@ -4,6 +4,8 @@ using DnsQuery;
 
 var tests = new (string Name, Func<Task> Run)[]
 {
+    ("Device CLI, TLS access, quotas and rotation", DeviceIntegration.RunAsync),
+    ("Device authorization and limits", TestAccessAsync),
     ("DoT framing reads partial stream segments", TestPartialReadsAsync),
     ("DoT framing rejects partial EOF", TestPartialEofAsync),
     ("DoH base64url decoding owns valid memory", TestBase64UrlAsync),
@@ -30,6 +32,36 @@ foreach (var test in tests)
 
 Console.WriteLine($"{tests.Length - failures}/{tests.Length} tests passed.");
 return failures == 0 ? 0 : 1;
+
+static Task TestAccessAsync()
+{
+    var file = Path.GetTempFileName();
+    try
+    {
+        var key = new string('a', 26);
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.ASCII.GetBytes(key)));
+        var options = new AccessOptions { Domain = "dns.test", Mode = AccessMode.Enforced, ClientsFile = file, Burst = 1, Connections = 1 };
+        var name = key + "." + options.Domain;
+        DnsAccess Load() => new(options, Microsoft.Extensions.Logging.Abstractions.NullLogger<DnsAccess>.Instance);
+        File.WriteAllText(file, $"pc doh {hash} on -");
+        using var access = Load();
+        var pc = access.Doh(name.ToUpperInvariant(), name + ":443")!;
+        Assert(pc.TryQuery() && pc.LastUsed > 0 && !pc.TryQuery() && pc.Queries == 2);
+        Assert(pc.Slots.Wait(0) && !pc.Slots.Wait(0));
+        Assert(access.Dot(name) == null && access.Doh(null, name) == null);
+        foreach (var bad in new[] { name + ":8443", name + ".", "x." + name, options.Domain, "" })
+            Assert(access.Doh(name, bad) == null && access.Doh(bad, bad) == null);
+        foreach (var entry in new[] { $"pc doh {new string('b', 64)}", $"other dot {hash}", "invalid" })
+        {
+            File.WriteAllText(file, $"pc doh {hash}\n{entry}");
+            try { using var invalid = Load(); }
+            catch (InvalidOperationException) { continue; }
+            throw new Exception("Invalid registry accepted");
+        }
+        return Task.CompletedTask;
+    }
+    finally { File.Delete(file); }
+}
 
 static async Task TestPartialReadsAsync()
 {
@@ -188,6 +220,7 @@ sealed class FakeDnsServer : IAsyncDisposable
     }
 
     public IPEndPoint EndPoint { get; }
+    public int UdpQueries => Volatile.Read(ref _udpQueries);
     public int TcpQueries => Volatile.Read(ref _tcpQueries);
 
     public static Task<FakeDnsServer> StartAsync(
@@ -196,12 +229,25 @@ sealed class FakeDnsServer : IAsyncDisposable
         TimeSpan firstResponseDelay = default,
         bool truncateUdp = false)
     {
-        var udp = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-        udp.Bind(new IPEndPoint(address, 0));
-        var endpoint = (IPEndPoint)udp.LocalEndPoint!;
-        var tcp = new TcpListener(address, endpoint.Port);
-        tcp.Start();
-        return Task.FromResult(new FakeDnsServer(udp, tcp, reorderBatchSize, firstResponseDelay, truncateUdp));
+        // A free UDP port can be reserved by Windows for TCP (or vice versa).
+        for (var attempt = 0; ; attempt++)
+        {
+            var tcp = new TcpListener(address, 0);
+            var udp = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+            try
+            {
+                tcp.Start();
+                udp.Bind(tcp.LocalEndpoint);
+                return Task.FromResult(new FakeDnsServer(udp, tcp, reorderBatchSize, firstResponseDelay, truncateUdp));
+            }
+            catch (SocketException ex)
+            {
+                udp.Dispose();
+                tcp.Stop();
+                if (attempt >= 9 || ex.SocketErrorCode is not (SocketError.AddressAlreadyInUse or SocketError.AccessDenied))
+                    throw;
+            }
+        }
     }
 
     private async Task UdpLoopAsync(CancellationToken cancellationToken)
