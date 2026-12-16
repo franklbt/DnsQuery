@@ -36,6 +36,12 @@ Set `DnsProxy__CertificatePassword` for a protected PFX and
 Keep the upstream resolver private. Expose only the encrypted ports.
 Restart the service after replacing its certificate.
 
+## Optional encrypted DNS forwarder
+
+Forward DNS from Pi-hole or another local resolver to DoH (HTTP/3 or HTTP/2)
+or DoT. This is disabled by default. See the [configuration, hybrid TLS and
+Pi-hole guide](FORWARDER.md).
+
 ## Manage devices with DNSQuery
 
 The same executable runs the server and manages devices. Run

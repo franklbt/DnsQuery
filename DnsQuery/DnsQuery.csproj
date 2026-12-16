@@ -11,4 +11,7 @@
         <ServerGarbageCollection>false</ServerGarbageCollection>
     </PropertyGroup>
 
+    <ItemGroup>
+        <InternalsVisibleTo Include="DnsQuery.Tests" />
+    </ItemGroup>
 </Project>

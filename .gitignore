@@ -7,7 +7,11 @@ riderModule.iml
 *.user
 artifacts/
 .startup-benchmark/
-deploy/
+deploy/*
+!deploy/dnsquery-forwarder.service
+!deploy/strict.cnf
+!deploy/inbound.cnf
+!deploy/build-hybrid-arm64.sh
 
 # Local secrets and certificate stores
 *.pfx

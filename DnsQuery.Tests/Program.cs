@@ -4,6 +4,7 @@ using DnsQuery;
 
 var tests = new (string Name, Func<Task> Run)[]
 {
+    ("Forwarder options, framing, failover and loopback", ForwarderTests.RunAsync),
     ("Device CLI, TLS access, quotas and rotation", DeviceIntegration.RunAsync),
     ("Device authorization and limits", TestAccessAsync),
     ("DoT framing reads partial stream segments", TestPartialReadsAsync),

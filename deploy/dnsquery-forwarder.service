@@ -1,0 +1,28 @@
+[Unit]
+Description=DNSQuery loopback encrypted DNS forwarder
+After=network.target
+Before=pihole-FTL.service
+
+[Service]
+Type=simple
+DynamicUser=yes
+Environment=HOME=/tmp
+WorkingDirectory=/opt/dnsquery-forwarder
+Environment=LD_LIBRARY_PATH=/opt/dnsquery-forwarder/lib
+Environment=OPENSSL_CONF=/opt/dnsquery-forwarder/strict.cnf
+Environment=SSL_CERT_DIR=/etc/ssl/certs
+Environment=SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+ExecStartPre=/usr/bin/sha256sum --check --strict native.sha256
+ExecStart=/opt/dnsquery-forwarder/DnsQuery forwarder
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

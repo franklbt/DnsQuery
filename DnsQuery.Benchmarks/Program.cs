@@ -5,6 +5,12 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using DnsQuery;
 
+if (args is ["forwarder", var total, var workers, var port])
+{
+    await ForwarderBenchmark.RunAsync(int.Parse(total), int.Parse(workers), int.Parse(port));
+    return;
+}
+
 var queryCount = args.Length > 0 ? int.Parse(args[0]) : 20_000;
 var concurrency = args.Length > 1 ? int.Parse(args[1]) : 128;
 await using var upstream = new EchoDnsServer();

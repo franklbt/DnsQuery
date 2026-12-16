@@ -7,7 +7,16 @@ using DnsQuery;
 if (args is ["devices", ..])
     return DeviceCommand.Run(args[1..]);
 
+if (args is ["forwarder"])
+{
+    var host = Host.CreateApplicationBuilder();
+    AddForwarder(host.Services, host.Configuration, true);
+    await host.Build().RunAsync();
+    return 0;
+}
+
 var builder = WebApplication.CreateBuilder(args);
+AddForwarder(builder.Services, builder.Configuration, false);
 var options = DnsProxyOptions.FromConfiguration(builder.Configuration);
 options.Validate();
 var accessOptions = builder.Configuration.GetSection("DnsAccess").Get<AccessOptions>() ?? new();
@@ -78,3 +87,17 @@ app.MapDnsOverHttps();
 
 await app.RunAsync();
 return 0;
+
+static void AddForwarder(IServiceCollection services, IConfiguration config, bool required)
+{
+    if (!config.GetValue<bool>("DnsForwarder:Enabled"))
+    {
+        if (required) throw new InvalidOperationException("Set DnsForwarder:Enabled to true.");
+        return;
+    }
+    var settings = config.GetSection("DnsForwarder").Get<DnsForwarderOptions>()!;
+    settings.Validate();
+    services.AddSingleton(settings);
+    services.AddSingleton<EncryptedDnsResolver>();
+    services.AddHostedService<DnsForwarderService>();
+}

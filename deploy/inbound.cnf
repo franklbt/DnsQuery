@@ -1,0 +1,9 @@
+openssl_conf = init
+config_diagnostics = 1
+[init]
+ssl_conf = ssl
+[ssl]
+system_default = policy
+[policy]
+Groups = X25519MLKEM768:X25519:P-256:P-384
+Options = ServerPreference
